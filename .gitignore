@@ -1,0 +1,4 @@
+.env
+node_modules/
+quiz.db
+ai-questions.json

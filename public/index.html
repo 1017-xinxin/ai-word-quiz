@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 单词竞答</title>
+<style>
+  * { box-sizing: border-box; margin: 0; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { background: #f7f2ea; color: #222; padding: 16px; max-width: 640px; margin: 0 auto; }
+  .card { background: #fffdf8; border-radius: 16px; padding: 20px; margin-bottom: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.06); position: relative; }
+  .level { position: absolute; top: -10px; left: 14px; background: #c0392b; color: #fff; padding: 2px 10px; border-radius: 6px; font-size: 13px; }
+  .word { font-size: 56px; font-weight: 800; text-align: center; letter-spacing: 1px; }
+  .meta { text-align: center; color: #555; margin-top: 4px; }
+  .barwrap { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+  .bar { flex: 1; height: 8px; background: #eee5d8; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #f39c12, #c0392b); width: 100%; transition: width .1s linear; }
+  .secs { color: #c0392b; font-weight: 700; min-width: 34px; text-align: right; }
+  .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .opt { background: #fffdf8; border: 2px solid #ead9c2; border-radius: 12px; padding: 16px; font-size: 18px; cursor: pointer; text-align: left; }
+  .opt b { color: #b07d2b; margin-right: 10px; }
+  .opt:hover:not(:disabled) { border-color: #f39c12; }
+  .opt.right { border-color: #27ae60; background: #eafaf1; }
+  .opt.wrong { border-color: #c0392b; background: #fdedec; }
+  .opt:disabled { cursor: default; opacity: .85; }
+  .status { display: flex; justify-content: space-between; color: #666; font-size: 14px; }
+  .result { text-align: center; font-size: 18px; font-weight: 700; min-height: 26px; margin-bottom: 10px; }
+  .rules { text-align: center; color: #8a6d3b; background: #faf3e3; border-radius: 8px; padding: 8px; margin-bottom: 12px; font-size: 14px; }
+  .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; text-align: center; }
+  .board .who { font-size: 14px; color: #444; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .board .pts { color: #b07d2b; font-weight: 800; }
+  .board .rank { font-size: 12px; color: #999; }
+  #join { display: flex; gap: 10px; }
+  #join input { flex: 1; padding: 12px; border: 2px solid #ead9c2; border-radius: 10px; font-size: 16px; }
+  #join button { padding: 12px 22px; border: 0; border-radius: 10px; background: #c0392b; color: #fff; font-size: 16px; cursor: pointer; }
+  h3 { margin-bottom: 10px; }
+  /* 直播投屏模式：网址加 ?live=1，竖屏大字、排行榜放大、隐藏查询区 */
+  body.live-mode { background: #1a1a2e; }
+  body.live-mode .wrap { max-width: 540px; }
+  body.live-mode #word { font-size: 72px; }
+  body.live-mode .opt { font-size: 28px; padding: 22px; }
+  body.live-mode .board { font-size: 22px; }
+  body.live-mode .query-card { display: none; }
+  body.live-mode .card { border-radius: 20px; }
+</style>
+</head>
+<body>
+  <div class="card" id="joinCard">
+    <h3>刷到就是缘分，进来答题</h3>
+    <div id="join">
+      <input id="name" placeholder="输入昵称" maxlength="12">
+      <button onclick="join()">加入竞答</button>
+    </div>
+  </div>
+
+  <div id="game" style="display:none">
+    <div class="card">
+      <span class="level" id="level">四级</span>
+      <div class="word" id="word">—</div>
+      <div class="meta" id="meta"></div>
+      <div class="barwrap"><div class="bar"><div id="barfill"></div></div><div class="secs" id="secs">10s</div></div>
+    </div>
+    <div class="result" id="result"></div>
+    <div class="opts" id="opts"></div>
+    <div style="text-align:center;color:#999;font-size:14px;margin:8px 0">作答提示：点击选项，或按键盘 A / B / C / D 抢答 · 每人每题一次</div>
+    <div class="card">
+      <div class="status"><span>实时作答</span><span id="counts"></span></div>
+    </div>
+    <div class="card query-card">
+      <h3>🔍 查积分排名</h3>
+      <div id="join">
+        <input id="queryName" placeholder="输入名字查询积分和排名" maxlength="12">
+        <button onclick="queryPlayer()">查询</button>
+      </div>
+      <div class="result" id="queryResult" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <h3>🏆 今日积分榜</h3>
+      <div class="rules">首位 +20 分 ｜ 第 2-5 位 +10 分 ｜ 每人每题一次</div>
+      <div class="board" id="board"></div>
+    </div>
+  </div>
+
+<script>
+if (new URLSearchParams(location.search).get("live")) document.body.classList.add("live-mode");
+let ws, myName = "", state = null, tick = null;
+function join() {
+  myName = document.getElementById("name").value.trim() || "游客";
+  localStorage.setItem("quizName", myName);
+  ws = new WebSocket("ws://" + location.host);
+  ws.onopen = () => ws.send(JSON.stringify({ type: "join", name: myName }));
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "joined") {
+      document.getElementById("joinCard").style.display = "none";
+      document.getElementById("game").style.display = "block";
+    } else if (m.type === "state") { state = m; render(); }
+  };
+}
+function answer(i) { ws.send(JSON.stringify({ type: "answer", choice: i })); }
+function render() {
+  const q = state.question;
+  document.getElementById("level").textContent = q.level;
+  document.getElementById("word").textContent = q.word;
+  document.getElementById("meta").textContent = q.pos + " " + q.phonetic;
+  document.getElementById("counts").textContent = state.answeredCount + " 人参与 · " + state.playerCount + " 人在线 · 第 " + state.questionNo + "/" + state.questionTotal + " 题";
+  const opts = document.getElementById("opts");
+  opts.innerHTML = "";
+  q.options.forEach((text, i) => {
+    const b = document.createElement("button");
+    b.className = "opt";
+    const cnt = state.optionCounts ? state.optionCounts[i] : 0;
+    const pct = state.answeredCount ? Math.round(cnt / state.answeredCount * 100) : 0;
+    b.innerHTML = "<b>" + "ABCD"[i] + "</b>" + text + (cnt ? ` <span style="float:right;color:#999;font-size:13px">${cnt} (${pct}%)</span>` : "");
+    b.disabled = state.phase !== "question" || !!state.myResult;
+    if (state.phase === "reveal" && i === state.answer) b.classList.add("right");
+    if (state.myResult && state.myResult.choice === i && !state.myResult.correct) b.classList.add("wrong");
+    b.onclick = () => answer(i);
+    opts.appendChild(b);
+  });
+  const r = document.getElementById("result");
+  if (state.myResult) {
+    r.textContent = state.myResult.correct
+      ? "抢答成功 +" + state.myResult.points + " 分" + (state.myResult.streak > 1 ? "（连胜 ×" + state.myResult.streak + "）" : "")
+      : "答错了，本题不得分";
+    r.style.color = state.myResult.correct ? "#27ae60" : "#c0392b";
+  } else if (state.phase === "reveal") { r.textContent = "正确答案：" + "ABCD"[state.answer]; r.style.color = "#666"; }
+  else r.textContent = "";
+  const board = document.getElementById("board");
+  board.innerHTML = state.leaderboard.map((p, i) =>
+    `<div><div class="rank">第 ${i + 1} 名</div><div class="who">${p.name}</div><div class="pts">${p.score}</div></div>`
+  ).join("");
+  clearInterval(tick);
+  const total = state.phase === "question" ? 15000 : 3000;
+  const offset = state.serverNow - Date.now();
+  tick = setInterval(() => {
+    const left = Math.max(0, state.endsAt - (Date.now() + offset));
+    document.getElementById("secs").textContent = Math.ceil(left / 1000) + "s";
+    document.getElementById("barfill").style.width = (left / total * 100) + "%";
+    if (left <= 0) clearInterval(tick);
+  }, 100);
+}
+document.getElementById("name").addEventListener("keydown", e => { if (e.key === "Enter") join(); });
+// 自动检测名字：来过的人打开页面自动以原名字加入，积分接续
+const savedName = localStorage.getItem("quizName");
+if (savedName) { document.getElementById("name").value = savedName; join(); }
+async function queryPlayer() {
+  const name = document.getElementById("queryName").value.trim();
+  const el = document.getElementById("queryResult");
+  if (!name) { el.textContent = "先输入名字"; return; }
+  const r = await fetch("/api/player?name=" + encodeURIComponent(name)).then(x => x.json());
+  el.textContent = r.found
+    ? `${r.name}：${r.score} 分 · 第 ${r.rank}/${r.players} 名 · 答对 ${r.correct}/${r.total} 题`
+    : `没找到「${name}」，还没参与今天的竞答`;
+  el.style.color = r.found ? "#b07d2b" : "#999";
+}
+document.addEventListener("keydown", e => {
+  const k = e.key.toUpperCase();
+  if (["A","B","C","D"].includes(k) && document.activeElement.tagName !== "INPUT") answer("ABCD".indexOf(k));
+});
+</script>
+</body>
+</html>
